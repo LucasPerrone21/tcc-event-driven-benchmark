@@ -1,0 +1,18 @@
+{
+  "name": "tcc-benchmark",
+  "version": "1.0.0",
+  "description": "MQTT load generator and metrics collector (InfluxDB latency + Docker stats) for TCC broker comparison",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "benchmark": "node dist/run-benchmark.js"
+  },
+  "dependencies": {
+    "@influxdata/influxdb-client": "^1.35.0",
+    "mqtt": "^5.10.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -118,18 +118,24 @@ O propósito experimental deste repositório (TCC — Bacharelado em Sistemas de
 │   ├── mosquitto/config/         # Configuração do broker MQTT
 │   ├── postgres/                 # 01_init.sql (tabelas sensors, actuators, alert_rules, command_logs)
 │   └── grafana/provisioning/     # Datasource InfluxDB e dashboard de benchmark
+├── k8s/                          # Manifestos Kubernetes/K3s para testes com múltiplas réplicas
 └── benchmark/                    # Gerador de carga MQTT e coletor de métricas (InfluxDB + docker stats)
 ```
 
 ---
 
-## 6. Como Rodar a Aplicação
+## 6. Como Rodar a Aplicação (Dois Cenários de Teste)
+
+O projeto é estruturado para dois modos de execução experimental:
+1. **Cenário 1 — Sem K3s (Docker Compose):** 1 instância de cada microsserviço (`ingest-service` e `persistence-service`), ideal para medir o comportamento base de cada broker com recursos limitados.
+2. **Cenário 2 — Com K3s (Kubernetes):** múltiplas réplicas dos microsserviços escaladas horizontalmente (`k8s/`), com *Shared Subscription* MQTT v5 no `ingest-service` e *Consumer Groups* no `persistence-service`. Veja o passo a passo completo em [k8s/README.md](k8s/README.md).
 
 ### Pré-requisitos
 - **Docker** e **Docker Compose v2**
 - **Node.js 22+** e **npm** (para rodar testes unitários localmente e o gerador de benchmark)
+- **K3s** ou **Kubernetes** (apenas para o Cenário 2)
 
-### Subindo a infraestrutura + canal de eventos escolhido
+### Cenário 1: Sem K3s (Docker Compose)
 
 Os 3 barramentos são **mutuamente exclusivos por execução** e possuem os mesmos limites de recursos (`cpus: "1.0"`, `memory: 1G` nos brokers; `cpus: "1.0"`, `memory: 512M` nos microsserviços) e persistência em disco habilitada para garantir paridade no benchmark.
 
@@ -140,7 +146,7 @@ docker compose -f docker-compose.base.yml -f docker-compose.redis.yml up -d --bu
 # Opção 2: RabbitMQ
 docker compose -f docker-compose.base.yml -f docker-compose.rabbitmq.yml up -d --build
 
-# Opção 3: Apache Kafka (KRaft)
+# Opção 3: Apache Kafka (KRaft, 3 partições padrão)
 docker compose -f docker-compose.base.yml -f docker-compose.kafka.yml up -d --build
 ```
 
@@ -150,17 +156,39 @@ Para trocar de broker entre rodadas, derrube o stack atual antes de subir o pró
 docker compose -f docker-compose.base.yml -f docker-compose.redis.yml down
 ```
 
+### Cenário 2: Com K3s (Kubernetes / Múltiplas Réplicas)
+
+Os manifestos em `k8s/` sobem a infraestrutura base (com `NodePort`s `31883` para Mosquitto, `30086` para InfluxDB e `30300` para Grafana), o broker escolhido e os microsserviços `ingest-service` e `persistence-service` com **HPA (`HorizontalPodAutoscaler`)**, escalando automaticamente de **1 até 4 réplicas** conforme o uso de CPU.
+
+```bash
+# 1) Build das imagens locais (e import no K3s se estiver no Raspberry Pi / Linux)
+docker build -t tcc-ingest-service:local -f services/ingest-service/Dockerfile .
+docker build -t tcc-persistence-service:local -f services/persistence-service/Dockerfile .
+docker save tcc-ingest-service:local | sudo k3s ctr images import -
+docker save tcc-persistence-service:local | sudo k3s ctr images import -
+
+# 2) Subir base + um broker (redis.yaml | rabbitmq.yaml | kafka.yaml) + serviços
+kubectl apply -f k8s/base/
+kubectl apply -f k8s/brokers/redis.yaml
+kubectl apply -f k8s/services/
+
+# 3) Acompanhar as réplicas escalando automaticamente durante o benchmark
+kubectl get hpa -n tcc -w
+```
+
+Consulte [k8s/README.md](k8s/README.md) para troca de broker e limpeza do namespace.
+
 ### Portas e Credenciais Padrão
 
-| Serviço | URL / Porta | Credenciais Padrão |
-| :--- | :--- | :--- |
-| **Grafana** | `http://localhost:3000` | `admin` / `admin` |
-| **InfluxDB v2** | `http://localhost:8086` | `tcc` / `tcc_password` (org: `tcc-ufba`, bucket: `telemetry`) |
-| **PostgreSQL** | `localhost:5432` | `tcc` / `tcc` (db: `tcc_monitoring`) |
-| **Mosquitto (MQTT)** | `mqtt://localhost:1883` | Anônimo habilitado |
-| **RabbitMQ UI** | `http://localhost:15672` | `tcc` / `tcc` |
-| **ingest-service** | `http://localhost:3001/health` | — |
-| **persistence-service** | `http://localhost:3002/health` | — |
+| Serviço | Sem K3s (Compose) | Com K3s (`NodePort`) | Credenciais Padrão |
+| :--- | :--- | :--- | :--- |
+| **Grafana** | `http://localhost:3000` | `http://<IP>:30300` | `admin` / `admin` |
+| **InfluxDB v2** | `http://localhost:8086` | `http://<IP>:30086` | `tcc` / `tcc_password` (org: `tcc-ufba`, bucket: `telemetry`) |
+| **PostgreSQL** | `localhost:5432` | interno (`postgres:5432`) | `tcc` / `tcc` (db: `tcc_monitoring`) |
+| **Mosquitto (MQTT)** | `mqtt://localhost:1883` | `mqtt://<IP>:31883` | Anônimo habilitado |
+| **RabbitMQ UI** | `http://localhost:15672` | interno (`rabbitmq:15672`) | `tcc` / `tcc` |
+| **ingest-service** | `http://localhost:3001/health` | interno (`:3001`) | — |
+| **persistence-service** | `http://localhost:3002/health` | interno (`:3002`) | — |
 
 ---
 
@@ -203,7 +231,11 @@ npm run build
 
 ### Executando uma rodada
 ```powershell
+# Cenário 1 (Sem K3s - portas padrão localhost:1883 e localhost:8086)
 npm run benchmark -- --driver redis --sensors 100 --connections 10 --qos 1 --rate 500 --duration 30 --settle 3
+
+# Cenário 2 (Com K3s / Raspberry Pi - apontando para NodePorts 31883 e 30086)
+npm run benchmark -- --driver redis --sensors 100 --connections 10 --qos 1 --rate 500 --duration 30 --mqtt-url mqtt://<IP_DO_NODE>:31883 --influx-url http://<IP_DO_NODE>:30086
 ```
 
 ### Teste de stress extremo (saturação / perda de pacotes)

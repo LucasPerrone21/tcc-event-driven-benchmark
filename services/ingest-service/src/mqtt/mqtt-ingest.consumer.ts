@@ -14,7 +14,8 @@ export class MqttIngestConsumer implements OnModuleInit, OnModuleDestroy {
     const topic = process.env.MQTT_TELEMETRY_TOPIC ?? 'sensors/+/telemetry';
 
     this.client = mqtt.connect(mqttUrl, {
-      clientId: `ingest-service-${process.pid}`,
+      clientId: `ingest-service-${process.pid}-${Math.random().toString(16).slice(2, 6)}`,
+      protocolVersion: 5,
       clean: true,
       reconnectPeriod: 2000,
     });

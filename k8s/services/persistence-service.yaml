@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: persistence-service
+  namespace: tcc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: persistence-service
+  template:
+    metadata:
+      labels:
+        app: persistence-service
+    spec:
+      containers:
+        - name: persistence-service
+          image: tcc-persistence-service:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3002
+          envFrom:
+            - configMapRef:
+                name: event-bus-config
+          env:
+            - name: PORT
+              value: "3002"
+            - name: SERVICE_NAME
+              value: persistence-service
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              value: tcc
+            - name: POSTGRES_PASSWORD
+              value: tcc
+            - name: POSTGRES_DB
+              value: tcc_monitoring
+            - name: INFLUXDB_URL
+              value: http://influxdb:8086
+            - name: INFLUXDB_TOKEN
+              value: tcc-super-secret-token
+            - name: INFLUXDB_ORG
+              value: tcc-ufba
+            - name: INFLUXDB_BUCKET
+              value: telemetry
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: persistence-service
+  namespace: tcc
+spec:
+  selector:
+    app: persistence-service
+  ports:
+    - name: http
+      port: 3002
+      targetPort: 3002

@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-service
+  namespace: tcc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ingest-service
+  template:
+    metadata:
+      labels:
+        app: ingest-service
+    spec:
+      containers:
+        - name: ingest-service
+          image: tcc-ingest-service:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3001
+          envFrom:
+            - configMapRef:
+                name: event-bus-config
+          env:
+            - name: PORT
+              value: "3001"
+            - name: SERVICE_NAME
+              value: ingest-service
+            - name: MQTT_URL
+              value: mqtt://mosquitto:1883
+            - name: MQTT_TELEMETRY_TOPIC
+              value: "$share/ingest-group/sensors/+/telemetry"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingest-service
+  namespace: tcc
+spec:
+  selector:
+    app: ingest-service
+  ports:
+    - name: http
+      port: 3001
+      targetPort: 3001
