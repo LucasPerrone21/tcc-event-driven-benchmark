@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EventBusModule } from '@tcc/event-bus';
 import { HealthController } from './health.controller';
+import { MetricsController } from './metrics.controller';
 import { InfluxRepository } from './repositories/influx.repository';
 import { PostgresRepository } from './repositories/postgres.repository';
 import { PersistenceService } from './services/persistence.service';
@@ -11,7 +12,7 @@ import { PersistenceService } from './services/persistence.service';
       serviceName: 'persistence-service',
     }),
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, MetricsController],
   providers: [InfluxRepository, PostgresRepository, PersistenceService],
 })
 export class AppModule {}

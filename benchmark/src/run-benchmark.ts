@@ -9,6 +9,7 @@ import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 
 interface BenchmarkConfig {
+  runId: string;
   driver: string;
   sensors: number;
   connections: number;
@@ -20,7 +21,32 @@ interface BenchmarkConfig {
   influxToken: string;
   influxOrg: string;
   influxBucket: string;
+  ingestUrl: string;
+  persistenceUrl: string;
   settleSec: number;
+}
+
+interface IngestMetricsResponse {
+  run?: {
+    received: number;
+    discarded_invalid_json: number;
+    discarded_invalid_schema: number;
+    discarded_duplicate: number;
+    published_to_bus: number;
+    publish_errors: number;
+  };
+}
+
+interface PersistenceMetricsResponse {
+  pending_in_buffer: number;
+  flush_count: number;
+  avg_flush_duration_ms: number;
+  run?: {
+    received_from_bus: number;
+    persisted: number;
+    acked: number;
+    nacked: number;
+  };
 }
 
 interface ContainerStatSample {
@@ -50,7 +76,10 @@ function parseArgs(argv: string[]): BenchmarkConfig {
   const qosRaw = Number(getArg('qos', '1'));
   const qos: 0 | 1 = qosRaw === 0 ? 0 : 1;
 
+  const defaultRunId = `run-${Date.now()}-${randomUUID().slice(0, 8)}`;
+
   return {
+    runId: getArg('run-id', defaultRunId),
     driver: getArg('driver', process.env.EVENT_BUS_DRIVER ?? 'redis'),
     sensors: Math.max(1, Number(getArg('sensors', '20'))),
     connections: Math.max(1, Number(getArg('connections', '10'))),
@@ -70,6 +99,14 @@ function parseArgs(argv: string[]): BenchmarkConfig {
     influxBucket: getArg(
       'influx-bucket',
       process.env.INFLUXDB_BUCKET ?? 'telemetry',
+    ),
+    ingestUrl: getArg(
+      'ingest-url',
+      process.env.INGEST_URL ?? 'http://localhost:3001',
+    ),
+    persistenceUrl: getArg(
+      'persistence-url',
+      process.env.PERSISTENCE_URL ?? 'http://localhost:3002',
     ),
     settleSec: Math.max(0, Number(getArg('settle', '3'))),
   };
@@ -122,6 +159,16 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx];
 }
 
+async function fetchJson<T>(url: string): Promise<T | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 async function queryInfluxLatency(
   cfg: BenchmarkConfig,
   startIso: string,
@@ -133,7 +180,7 @@ async function queryInfluxLatency(
   const fluxQuery = `
     from(bucket: "${cfg.influxBucket}")
       |> range(start: ${startIso}, stop: ${stopIso})
-      |> filter(fn: (r) => r._measurement == "telemetry" and r._field == "e2e_latency_ms")
+      |> filter(fn: (r) => r._measurement == "telemetry" and r._field == "e2e_latency_ms" and r.run_id == "${cfg.runId}")
       |> keep(columns: ["_value"])
   `;
 
@@ -182,7 +229,7 @@ async function main(): Promise<void> {
 
   console.log('=== TCC Load Benchmark ===');
   console.log(
-    `Driver: ${cfg.driver} | Sensors: ${cfg.sensors} | Connections: ${cfg.connections} | QoS: ${cfg.qos} | Target rate: ${cfg.rate} msg/s | Duration: ${cfg.durationSec}s`,
+    `Run ID: ${cfg.runId} | Driver: ${cfg.driver} | Sensors: ${cfg.sensors} | Connections: ${cfg.connections} | QoS: ${cfg.qos} | Target rate: ${cfg.rate} msg/s | Duration: ${cfg.durationSec}s`,
   );
 
   const clients: MqttClient[] = await Promise.all(
@@ -222,6 +269,7 @@ async function main(): Promise<void> {
       const sensorId = `sensor-${String(sensorIdx).padStart(3, '0')}`;
       const topic = `sensors/${sensorId}/telemetry`;
       const payload = JSON.stringify({
+        run_id: cfg.runId,
         message_id: randomUUID(),
         sensor_id: sensorId,
         type: 'temperature',
@@ -259,7 +307,15 @@ async function main(): Promise<void> {
   await Promise.all(clients.map((c) => c.endAsync()));
 
   const stopIso = new Date().toISOString();
-  const latency = await queryInfluxLatency(cfg, startIso, stopIso);
+  const [latency, ingestMetrics, persistenceMetrics] = await Promise.all([
+    queryInfluxLatency(cfg, startIso, stopIso),
+    fetchJson<IngestMetricsResponse>(
+      `${cfg.ingestUrl}/metrics?run_id=${encodeURIComponent(cfg.runId)}`,
+    ),
+    fetchJson<PersistenceMetricsResponse>(
+      `${cfg.persistenceUrl}/metrics?run_id=${encodeURIComponent(cfg.runId)}`,
+    ),
+  ]);
 
   const containerSummary: Record<
     string,
@@ -282,10 +338,29 @@ async function main(): Promise<void> {
     };
   }
 
-  const lossPct =
+  const unpersistedPct =
     sent > 0 ? Number((((sent - latency.count) / sent) * 100).toFixed(2)) : 0;
 
+  const funnel = {
+    publishedByGenerator: sent,
+    ingestReceived: ingestMetrics?.run?.received ?? null,
+    ingestDiscardedInvalidJson: ingestMetrics?.run?.discarded_invalid_json ?? null,
+    ingestDiscardedInvalidSchema: ingestMetrics?.run?.discarded_invalid_schema ?? null,
+    ingestDiscardedDuplicate: ingestMetrics?.run?.discarded_duplicate ?? null,
+    forwardedToBus: ingestMetrics?.run?.published_to_bus ?? null,
+    ingestPublishErrors: ingestMetrics?.run?.publish_errors ?? null,
+    persistenceReceived: persistenceMetrics?.run?.received_from_bus ?? null,
+    persistencePersisted: persistenceMetrics?.run?.persisted ?? null,
+    persistenceAcked: persistenceMetrics?.run?.acked ?? null,
+    persistenceNacked: persistenceMetrics?.run?.nacked ?? null,
+    persistencePendingInBuffer: persistenceMetrics?.pending_in_buffer ?? null,
+    persistenceAvgFlushDurationMs: persistenceMetrics?.avg_flush_duration_ms ?? null,
+    influxPersistedCount: latency.count,
+    unpersistedAfterSettle: sent - latency.count,
+  };
+
   const report = {
+    runId: cfg.runId,
     timestamp: startIso,
     driver: cfg.driver,
     sensors: cfg.sensors,
@@ -295,26 +370,32 @@ async function main(): Promise<void> {
     durationSec: cfg.durationSec,
     publishedCount: sent,
     persistedCount: latency.count,
-    lossPct,
+    unpersistedPct,
+    lossPct: unpersistedPct,
     actualPublishThroughputMsgS: Number((sent / publishElapsedSec).toFixed(2)),
+    funnel,
     latency,
     containers: containerSummary,
   };
 
   console.log('\n=== Benchmark Summary ===');
   console.table({
+    'Run ID': cfg.runId,
     Driver: cfg.driver,
     Connections: cfg.connections,
     QoS: cfg.qos,
     Published: sent,
     Persisted: latency.count,
-    'Loss (%)': lossPct,
+    'Unpersisted (%)': unpersistedPct,
     'Mean (ms)': latency.meanMs,
     'P50 (ms)': latency.p50Ms,
     'P95 (ms)': latency.p95Ms,
     'P99 (ms)': latency.p99Ms,
     'Max (ms)': latency.maxMs,
   });
+
+  console.log('\n=== Message Funnel ===');
+  console.table(funnel);
 
   if (Object.keys(containerSummary).length > 0) {
     console.log('\n=== Container Resources ===');
@@ -325,13 +406,21 @@ async function main(): Promise<void> {
   fs.mkdirSync(resultsDir, { recursive: true });
 
   const safeTs = startIso.replace(/[:.]/g, '-');
-  const jsonPath = path.join(resultsDir, `${cfg.driver}-${safeTs}.json`);
+  const jsonPath = path.join(resultsDir, `${cfg.driver}-${cfg.runId}-${safeTs}.json`);
   fs.writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf-8');
 
-  const csvPath = path.join(resultsDir, 'summary.csv');
   const csvHeader =
-    'timestamp,driver,sensors,connections,qos,target_rate,duration_s,published,persisted,loss_pct,publish_msg_s,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms\n';
+    'run_id,timestamp,driver,sensors,connections,qos,target_rate,duration_s,published,ingest_received,ingest_dedup_discarded,forwarded_to_bus,persistence_received,persisted,unpersisted_pct,publish_msg_s,min_ms,mean_ms,p50_ms,p95_ms,p99_ms,max_ms\n';
+  let csvPath = path.join(resultsDir, 'summary.csv');
+  if (fs.existsSync(csvPath)) {
+    const firstLine = fs.readFileSync(csvPath, 'utf-8').split(/\r?\n/, 1)[0] ?? '';
+    if (!firstLine.startsWith('run_id,')) {
+      csvPath = path.join(resultsDir, 'summary-v2.csv');
+    }
+  }
+
   const csvRow = [
+    cfg.runId,
     startIso,
     cfg.driver,
     cfg.sensors,
@@ -340,8 +429,12 @@ async function main(): Promise<void> {
     cfg.rate,
     cfg.durationSec,
     sent,
+    funnel.ingestReceived ?? '',
+    funnel.ingestDiscardedDuplicate ?? '',
+    funnel.forwardedToBus ?? '',
+    funnel.persistenceReceived ?? '',
     latency.count,
-    lossPct,
+    unpersistedPct,
     report.actualPublishThroughputMsgS,
     latency.minMs,
     latency.meanMs,

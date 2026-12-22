@@ -39,6 +39,7 @@ export class InfluxRepository implements OnModuleDestroy {
         .tag('sensor_id', event.sensor_id)
         .tag('type', event.type)
         .tag('unit', event.unit)
+        .tag('run_id', event.run_id ?? 'none')
         .floatField('value', event.value)
         .stringField('event_id', event.event_id)
         .stringField('sensor_created_at', event.timestamps.sensor_created_at)
@@ -46,6 +47,10 @@ export class InfluxRepository implements OnModuleDestroy {
         .stringField('persisted_at', persistedAt)
         .floatField('e2e_latency_ms', e2eLatencyMs)
         .timestamp(new Date(persistedMs));
+
+      if (event.timestamps.flush_started_at) {
+        point.stringField('flush_started_at', event.timestamps.flush_started_at);
+      }
 
       this.writeApi.writePoint(point);
     }

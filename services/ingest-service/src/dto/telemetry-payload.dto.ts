@@ -4,6 +4,11 @@ export class TelemetryPayloadDto {
   @IsOptional()
   @IsString()
   @IsNotEmpty()
+  run_id?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
   message_id?: string;
 
   @IsString()

@@ -7,11 +7,13 @@ export const TOPICS = {
 export interface TelemetryTimestamps {
   sensor_created_at: string;
   ingested_at: string;
+  flush_started_at?: string;
   persisted_at?: string;
 }
 
 export interface TelemetryRawEvent {
   event_id: string;
+  run_id?: string;
   sensor_id: string;
   type: string;
   value: number;

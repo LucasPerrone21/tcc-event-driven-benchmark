@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EventBusModule } from '@tcc/event-bus';
 import { HealthController } from './health.controller';
+import { MetricsController } from './metrics.controller';
 import { MqttIngestConsumer } from './mqtt/mqtt-ingest.consumer';
 import { DeduplicationService } from './services/deduplication.service';
 import { IngestService } from './services/ingest.service';
@@ -11,7 +12,7 @@ import { IngestService } from './services/ingest.service';
       serviceName: 'ingest-service',
     }),
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, MetricsController],
   providers: [DeduplicationService, IngestService, MqttIngestConsumer],
 })
 export class AppModule {}

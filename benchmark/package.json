@@ -5,7 +5,9 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "benchmark": "node dist/run-benchmark.js"
+    "benchmark": "node dist/run-benchmark.js",
+    "suite": "node dist/run-suite.js",
+    "export-excel": "node dist/export-excel.js"
   },
   "dependencies": {
     "@influxdata/influxdb-client": "^1.35.0",

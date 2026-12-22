@@ -15,8 +15,7 @@ pnpm-debug.log*
 .env.*.local
 
 # Benchmark generated reports
-benchmark/results/*.json
-benchmark/results/*.csv
+benchmark/results/
 
 # Logs & OS files
 *.log
@@ -29,3 +28,6 @@ desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Personal notes
+TODO.md
